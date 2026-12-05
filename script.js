@@ -2789,11 +2789,21 @@ async function simpanPembayaran(event) {
             Number(idPembayaranTersimpan);
     });
     const nomorReferensiTersimpan =
-        pembayaranTersimpan?.pembayaran?.nomor_referensi;
+        pembayaranTersimpan?.pembayaran?.nomor_referensi?.trim();
+    if (!nomorReferensiTersimpan) {
+        console.error(
+            "Pembayaran tersimpan tetapi nomor referensi tidak dapat diverifikasi:",
+            idPembayaranTersimpan
+        );
+        alert(
+            "Pembayaran tersimpan, tetapi nomor referensi tidak dapat diverifikasi. " +
+            "Jangan catat ulang pembayaran ini. Muat ulang data atau hubungi Admin."
+        );
+        return;
+    }
+
     alert(
-        nomorReferensiTersimpan
-            ? `Pembayaran berhasil disimpan.\nNomor referensi: ${nomorReferensiTersimpan}`
-            : "Pembayaran berhasil disimpan. Nomor referensi dapat dilihat pada riwayat pembayaran."
+        `Pembayaran berhasil disimpan.\nNomor referensi: ${nomorReferensiTersimpan}`
     );
 
 }
@@ -4044,8 +4054,7 @@ function ambilBarisLaporanTerfilter() {
                 perPembayaran.set(id, {
                     supplier: new Set(),
                     tanggal,
-                    referensi: pembayaran.nomor_referensi ||
-                        `PAY-${pembayaran.id_pembayaran}`,
+                    referensi: pembayaran.nomor_referensi || "-",
                     keterangan: pembayaran.keterangan || "Pembayaran utang",
                     metode: pembayaran.metode_pembayaran || "-",
                     jumlah: 0
@@ -4409,8 +4418,7 @@ function tampilkanKartuUtang(dari, sampai) {
         if (!detail.utang || String(detail.utang.id_supplier) !== idSupplier) return;
         const pembayaran = detail.pembayaran || {};
         const jumlah = Number(detail.jumlah_bayar || 0);
-        const ref = pembayaran.nomor_referensi ||
-            `PAY-${pembayaran.id_pembayaran || detail.id_detail}`;
+        const ref = pembayaran.nomor_referensi || "-";
         events.push({
             date: pembayaran.tanggal_pembayaran,
             priority: 2,
