@@ -7,6 +7,15 @@
 
 BEGIN;
 
+DO $$
+BEGIN
+    IF to_regprocedure('public.next_payment_reference(date)') IS NOT NULL THEN
+        RAISE EXCEPTION
+            'Migration ini sudah disupersesi. Jangan jalankan ulang setelah migrasi-referensi-pembayaran-atomik.sql.';
+    END IF;
+END;
+$$;
+
 ALTER TABLE public.pembayaran
     ADD COLUMN IF NOT EXISTS nomor_referensi_otomatis BOOLEAN NOT NULL DEFAULT FALSE;
 
