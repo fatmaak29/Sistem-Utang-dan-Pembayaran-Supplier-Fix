@@ -7,7 +7,7 @@
 **Sumber skema:** [`database/database.sql`](../database/database.sql)  
 **Status dokumen:** Menggambarkan struktur dan perilaku yang saat ini didefinisikan pada database.
 
-> **Skema final:** Jalankan `database/migrasi-final-debugging.sql` secara manual melalui Supabase SQL Editor setelah migration akses. Migration bersifat aditif dan tidak menghapus data. Ia mencakup kolom transaksi, RPC final, supplier aktif/nonaktif, dan bucket bukti privat.
+> **Skema final:** Jalankan `database/migrasi-final-debugging.sql` secara manual melalui Supabase SQL Editor setelah migration akses, lalu jalankan `database/migrasi-referensi-pembayaran-atomik.sql`. Migration referensi ini menggantikan migration otomatisasi lama, mengisi nomor kosong, menegakkan keunikan, dan membuat nomor baru secara atomik. Migration tidak mengubah nominal, tanggal, saldo, atau status pembayaran.
 
 ---
 
@@ -20,9 +20,9 @@ Database mengelola data pemasok, kewajiban utang kepada pemasok, pembayaran, hak
 - `pembayaran`: informasi umum transaksi pembayaran, seperti tanggal dan metode.
 - `detail_pembayaran`: penghubung transaksi pembayaran dengan utang sekaligus menyimpan nominal yang dialokasikan.
 
-Dua tabel pendukung keamanan melengkapi tabel inti: `user_roles` menyimpan peran akun Supabase Auth, sedangkan `audit_logs` menyimpan perubahan pada tabel inti. Supplier mempunyai flag aktif/nonaktif; transaksi yang dibatalkan tetap tersimpan dengan tanggal, alasan, dan pelaku pembatalan.
+Dua tabel pendukung keamanan melengkapi tabel inti: `user_roles` menyimpan peran akun Supabase Auth, sedangkan `audit_logs` menyimpan perubahan pada tabel inti. `payment_reference_counters` adalah tabel pendukung internal yang menyimpan nomor terakhir per tanggal dan hanya dapat diubah oleh fungsi database. Supplier mempunyai flag aktif/nonaktif; transaksi yang dibatalkan tetap tersimpan dengan tanggal, alasan, dan pelaku pembatalan.
 
-`detail_pembayaran` adalah entitas penghubung antara `pembayaran` dan `utang`. Dengan demikian, secara struktur relasi pembayaran dan utang adalah many-to-many: satu pembayaran dapat mempunyai beberapa detail untuk beberapa utang, dan satu utang dapat dibayar melalui beberapa pembayaran. Fungsi aplikasi saat ini membuat satu detail untuk satu utang pada setiap pemanggilan pencatatan pembayaran.
+`detail_pembayaran` adalah entitas penghubung antara `pembayaran` dan `utang`. Dengan demikian, secara struktur relasi pembayaran dan utang adalah many-to-many: satu pembayaran dapat mempunyai beberapa detail untuk beberapa utang, dan satu utang dapat dibayar melalui beberapa pembayaran. Fungsi aplikasi saat ini membuat satu detail untuk satu utang pada setiap pemanggilan pencatatan pembayaran. `payment_reference_counters` menyimpan nomor terakhir per tanggal agar nomor pembayaran tetap unik dan tidak dipakai ulang setelah pembatalan.
 
 ---
 
@@ -124,7 +124,8 @@ Menyimpan informasi tingkat transaksi pembayaran. Nilai yang dialokasikan ke uta
 | `id_pembayaran` | `BIGINT IDENTITY` | Tidak | Primary key yang dibuat otomatis. |
 | `tanggal_pembayaran` | `DATE` | Tidak | Tanggal pembayaran. |
 | `metode_pembayaran` | `VARCHAR(30)` | Tidak | Metode pembayaran; default `Tunai`. Fungsi pencatatan juga menggunakan `Tunai` bila nilai yang diberikan kosong. |
-| `nomor_referensi`, `keterangan`, `bukti_path` | `TEXT` | Ya | Referensi, deskripsi, dan path bukti pada bucket privat. |
+| `nomor_referensi` | `TEXT` | Tidak (setelah migration referensi) | Format `PAY-YYYYMMDD-NNNN`, unik dan tidak kosong. Dibuat oleh RPC database. |
+| `keterangan`, `bukti_path` | `TEXT` | Ya | Deskripsi dan path bukti pada bucket privat. |
 | `dicatat_oleh` | `UUID` | Ya | ID Auth pencatat pembayaran. |
 | `dibatalkan_at`, `alasan_batal`, `dibatalkan_by` | `TIMESTAMPTZ`, `TEXT`, `UUID` | Ya | Metadata void yang mempertahankan histori. |
 
@@ -190,9 +191,11 @@ Mutation transaksi harus melalui RPC yang disediakan. Hak INSERT/UPDATE/DELETE t
 ### Mencatat pembayaran
 
 1. Frontend mengunggah bukti ke bucket privat, kemudian memanggil `catat_pembayaran` dengan ID utang, tanggal, metode, nominal, referensi, keterangan, dan path bukti.
-2. Fungsi memastikan utang tersedia, lalu mengunci barisnya dan menghitung pembayaran sebelumnya.
-3. Jika nominal melampaui sisa utang, transaksi ditolak.
-4. Jika valid, fungsi membuat baris `pembayaran` dan baris terkait di `detail_pembayaran`, kemudian memperbarui status `utang`.
+2. Fungsi memastikan utang tersedia, lalu mengunci barisnya dan menghitung pembayaran sebelumnya. RPC membuat referensi dengan format `PAY-YYYYMMDD-NNNN`; counter per tanggal diperbarui dengan `INSERT ... ON CONFLICT DO UPDATE`, sehingga permintaan bersamaan memperoleh urutan berbeda.
+3. Jika nominal melampaui sisa utang atau pembuatan referensi gagal, seluruh transaksi database ditolak/di-rollback.
+4. Jika valid, fungsi membuat baris `pembayaran` beserta nomor unik dan baris terkait di `detail_pembayaran`, kemudian memperbarui status `utang`.
+
+Nomor urut mengambil nilai tertinggi dari referensi lama yang sesuai tanggal, termasuk transaksi yang dibatalkan. Referensi pembayaran tidak boleh kosong dan unik pada seluruh tabel. Migration memperbaiki baris lama yang tidak memiliki referensi dan nomor duplikat tanpa mengubah tanggal, nominal, status, maupun saldo.
 
 ### Membatalkan transaksi
 
@@ -219,6 +222,8 @@ Skema membuat indeks berikut untuk mempercepat pencarian dan join berdasarkan fo
 - `idx_detail_utang` pada `detail_pembayaran(id_utang)`.
 - `idx_utang_jatuh_tempo` untuk filter jatuh tempo.
 - Unique expression index untuk invoice per supplier setelah normalisasi.
+- `uq_pembayaran_nomor_referensi_normalized` memastikan referensi pembayaran unik setelah spasi luar dipangkas.
+- `payment_reference_counters(tanggal_pembayaran, nomor_terakhir)` menyerialkan alokasi nomor pada tanggal yang sama.
 
 Primary key juga memperoleh indeks melalui definisi primary key PostgreSQL.
 
@@ -237,7 +242,7 @@ Primary key juga memperoleh indeks melalui definisi primary key PostgreSQL.
   | `staff` | Ya | Ya | Tidak | Tidak | Tidak |
 
 - Penetapan admin dilakukan sekali untuk akun pemilik lewat Supabase SQL Editor setelah akun tersedia di `auth.users`. Akun lainnya tidak memerlukan entri role dan otomatis berakses sebagai `staff`/Pengelola. Contoh bootstrap admin terdapat di README.
-- `audit_logs` mencatat operasi dan perubahan status/void pada tabel inti. Detail lama dan baru disimpan dalam JSONB; akses baca hanya diberikan kepada Admin.
+- `audit_logs` mencatat operasi, referensi pembayaran, serta perubahan status/void pada tabel inti. Detail lama dan baru disimpan dalam JSONB; akses baca hanya diberikan kepada Admin.
 - Akun pengguna dikelola melalui Supabase Auth; aplikasi tidak menyediakan pendaftaran publik. Jangan izinkan pendaftaran umum kecuali kebijakan akses diubah sesuai kebutuhan.
 - RPC transaksi berjalan dengan `SECURITY DEFINER`, `search_path` kosong, pemeriksaan `auth.uid()`/role, dan hak EXECUTE dibatasi ke `authenticated`.
 - Penghapusan permanen transaksi tidak diberikan ke role aplikasi. Supplier dinonaktifkan, bukan dihapus.
