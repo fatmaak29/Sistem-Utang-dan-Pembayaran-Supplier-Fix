@@ -2,7 +2,7 @@
 
 Sistem berbasis web untuk mencatat utang supplier dan pembayaran serta memantau status pelunasannya di PT Fatma Furniture.
 
-🌐 **Demo website:** [Sistem Utang & Pembayaran Supplier](https://fatmaak29.github.io/Sistem-Utang-dan-Pembayaran-Suplier/)
+🌐 **Demo website:** [Sistem Utang & Pembayaran Supplier](https://fatmaak29.github.io/Sistem-Utang-dan-Pembayaran-Supplier-Fix/)
 
 ## Fitur
 
@@ -41,6 +41,8 @@ backend/
 database/
   database.sql              Tabel, indeks, RLS, dan fungsi database
   migration_role_viewer.sql Registrasi dan pengamanan role Pengunjung
+  migrasi-referensi-pembayaran-atomik.sql
+                            Nomor referensi wajib unik dan atomik
 
 docs/
   skema-database-erd.md     Dokumentasi kamus data dan ERD
@@ -75,10 +77,11 @@ frontend/
    Pastikan akun ditemukan dengan memeriksa **Authentication → Users** atau menjalankan `SELECT id, email FROM auth.users WHERE lower(email) = lower('email-admin@contoh.com');` terlebih dahulu. Jangan memberikan role melalui `user_metadata` atau dari browser; hanya tabel `user_roles` yang menentukan role.
 6. Di **Authentication → URL Configuration → Redirect URLs**, izinkan alamat halaman aplikasi lokal dan produksi yang digunakan, misalnya:
    - `http://localhost:8000/frontend/html/index.html`
-   - `https://fatmaak29.github.io/Sistem-Utang-dan-Pembayaran-Suplier/frontend/html/index.html`
+   - `https://fatmaak29.github.io/Sistem-Utang-dan-Pembayaran-Supplier-Fix/`
+   - `https://fatmaak29.github.io/Sistem-Utang-dan-Pembayaran-Supplier-Fix/frontend/html/index.html`
 
    Sesuaikan URL produksi dengan alamat deployment aktual. Pengaturan ini diperlukan untuk tautan reset password.
-7. Untuk instalasi baru, jalankan migration dengan urutan: `database/database.sql` → `database/migrasi-akses-pengelola.sql` → [`database/migrasi-final-debugging.sql`](database/migrasi-final-debugging.sql) → [`database/migrasi-otomatisasi-referensi-pembayaran.sql`](database/migrasi-otomatisasi-referensi-pembayaran.sql) → [`database/migration_role_viewer.sql`](database/migration_role_viewer.sql). Untuk database lama, periksa skema dan policy aktual dengan query inspeksi di bagian atas migration viewer sebelum menerapkannya. Migration ini tidak menghapus data; migration ini memberi role `staff` pada akun lama yang belum mempunyai baris role, lalu memasang trigger `viewer` untuk akun baru.
+7. Untuk instalasi baru, jalankan migration dengan urutan: `database/database.sql` → `database/migrasi-akses-pengelola.sql` → [`database/migrasi-final-debugging.sql`](database/migrasi-final-debugging.sql) → [`database/migrasi-referensi-pembayaran-atomik.sql`](database/migrasi-referensi-pembayaran-atomik.sql) → [`database/migration_role_viewer.sql`](database/migration_role_viewer.sql). Untuk database lama, periksa skema dan policy aktual dengan query inspeksi di bagian atas migration viewer sebelum menerapkannya. Migration ini tidak menghapus data; migration ini memberi role `staff` pada akun lama yang belum mempunyai baris role, lalu memasang trigger `viewer` untuk akun baru.
 8. Di **Storage → Buckets**, buat atau buka bucket `bukti-pembayaran`, lalu setel **Private**, batas ukuran `5 MB`, dan MIME type `image/jpeg`, `image/png`, `application/pdf`. Di **Storage → Policies** untuk `storage.objects`, buat policy berikut lewat Dashboard. Ini diperlukan karena tabel Storage dimiliki `supabase_storage_admin`, bukan role `postgres` yang digunakan SQL Editor:
 
    | Policy | Operasi | Role | Kondisi |
@@ -123,6 +126,10 @@ http://localhost:8000/frontend/html/index.html
 
 Alternatifnya, gunakan ekstensi VS Code seperti Live Server dan buka `frontend/html/index.html` melalui server tersebut. Koneksi internet diperlukan untuk memuat Supabase JS dari CDN dan mengakses proyek Supabase.
 
+## Deployment GitHub Pages
+
+Untuk struktur proyek ini, publikasikan branch `main` dari folder root (`/(root)`) pada **Settings → Pages**. `index.html` di root meneruskan ke `frontend/html/index.html`; jangan pilih hanya folder `frontend/html`, karena CSS, JavaScript, dan konfigurasi Supabase berada di folder lain. Pastikan seluruh folder proyek ikut masuk ke commit. GitHub Pages membedakan huruf besar dan kecil pada nama file.
+
 ## Alur Data Pembayaran dan Pembatalan
 
 Frontend memanggil fungsi database berikut melalui Supabase RPC:
@@ -144,4 +151,24 @@ Lihat [Dokumentasi Skema dan ERD](docs/skema-database-erd.md) untuk diagram rela
 
 Migration final tersedia di [`database/migrasi-final-debugging.sql`](database/migrasi-final-debugging.sql). Migration ini menjadi sumber terkini untuk aturan transaksi, pembatalan, serta supplier aktif/nonaktif. Bucket privat `bukti-pembayaran` dan policy Storage harus dikonfigurasi melalui Dashboard sesuai langkah di atas karena tabel Storage dikelola oleh role `supabase_storage_admin`. File [`database/migrasi-penyempurnaan-sia.sql`](database/migrasi-penyempurnaan-sia.sql) adalah migration terdahulu; migration final sudah mencakup penambahan kolomnya.
 
-Migration [`database/migrasi-otomatisasi-referensi-pembayaran.sql`](database/migrasi-otomatisasi-referensi-pembayaran.sql) membuat nomor referensi pembayaran secara atomik berdasarkan tanggal pembayaran. Jalankan setelah migration final melalui Supabase **SQL Editor**. Referensi lama tetap dipertahankan; index unik hanya mencakup referensi yang dibuat otomatis sehingga data lama kosong atau duplikat tidak dihapus atau menghalangi migration. Buat cadangan dan minta persetujuan sebelum menerapkannya pada database aktif.
+Migration [`database/migrasi-referensi-pembayaran-atomik.sql`](database/migrasi-referensi-pembayaran-atomik.sql) adalah migration terkini untuk referensi pembayaran; jalankan manual melalui Supabase **SQL Editor** setelah migration final. Migration ini menggantikan `migrasi-otomatisasi-referensi-pembayaran.sql`, mengisi referensi kosong, memperbaiki referensi duplikat, lalu mewajibkan nomor referensi yang unik dan tidak kosong. Referensi lama yang sudah unik tetap dipertahankan; nomor urut database tetap menghitung transaksi yang dibatalkan. Jika migration otomatisasi lama sudah diterapkan, cukup jalankan migration terkini. Jangan jalankan ulang `migrasi-final-debugging.sql` atau migration otomatisasi lama setelah migration terkini karena keduanya mendefinisikan ulang RPC lama. Buat cadangan sebelum penerapan. Setelah migration, lakukan checklist pengujian di bawah dan pastikan query validasi terakhir tidak mengembalikan baris.
+
+Checklist pengujian setelah migration:
+
+1. Catat dua pembayaran untuk utang berbeda pada tanggal yang sama; pastikan keduanya mendapat urutan berbeda.
+2. Catat dua pembayaran sebagian untuk invoice/utang yang sama pada tanggal yang sama; pastikan saldo dan status tetap mengikuti nominal, sedangkan referensinya tetap unik.
+3. Catat pembayaran pada tanggal berbeda; tanggal di prefix referensi harus mengikuti tanggal pembayaran.
+4. Dari dua sesi pengguna, kirim pembayaran pada tanggal yang sama hampir bersamaan; kedua transaksi harus berhasil dengan referensi berbeda.
+5. Batalkan satu transaksi lalu catat pembayaran lain pada tanggal yang sama; nomor yang dibatalkan tidak boleh muncul lagi.
+6. Cocokkan referensi pada riwayat, laporan pembayaran, kartu utang, ekspor Excel, hasil cetak, dan `audit_logs`.
+
+Query validasi setelah uji (hasil harus kosong):
+
+```sql
+SELECT BTRIM(nomor_referensi) AS nomor_referensi, COUNT(*)
+FROM public.pembayaran
+GROUP BY BTRIM(nomor_referensi)
+HAVING BTRIM(nomor_referensi) IS NULL
+    OR BTRIM(nomor_referensi) = ''
+    OR COUNT(*) > 1;
+```
